@@ -1,0 +1,286 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Pet Feeder</title>
+
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+    margin: 0;
+    padding: 20px;
+    background: #f0f4f9;
+    font-family: Arial, sans-serif;
+    color: #17243a;
+}
+
+.dashboard {
+    max-width: 550px;
+    margin: auto;
+    background: white;
+    padding: 25px;
+    border-radius: 22px;
+    box-shadow: 0 5px 25px #00000010;
+}
+
+.header { text-align: center; margin-bottom: 22px; }
+.header h1 { color: #2563eb; margin-bottom: 5px; }
+.header p { color: #64748b; }
+
+.connection {
+    text-align: center;
+    padding: 13px;
+    border-radius: 12px;
+    background: #fee2e2;
+    color: #b91c1c;
+    font-weight: bold;
+    margin-bottom: 20px;
+}
+
+.connection.connected {
+    background: #dcfce7;
+    color: #15803d;
+}
+
+.time-card {
+    background: #eff6ff;
+    text-align: center;
+    padding: 20px;
+    border-radius: 16px;
+    margin-bottom: 20px;
+}
+
+.time {
+    font-size: 35px;
+    font-weight: bold;
+    color: #2563eb;
+    margin: 8px;
+}
+
+.section { margin-top: 24px; }
+
+.card {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 18px;
+    margin-bottom: 15px;
+}
+
+input[type="number"],
+input[type="time"] {
+    width: 100%;
+    padding: 14px;
+    border: 1px solid #cbd5e1;
+    border-radius: 9px;
+    font-size: 17px;
+    margin-top: 8px;
+}
+
+.grams {
+    font-size: 30px;
+    font-weight: bold;
+    color: #2563eb;
+}
+
+button {
+    width: 100%;
+    border: none;
+    border-radius: 11px;
+    padding: 16px;
+    font-size: 16px;
+    font-weight: bold;
+    cursor: pointer;
+    margin-top: 12px;
+}
+
+button:disabled {
+    background: #94a3b8 !important;
+    cursor: not-allowed;
+}
+
+.feed-button { background: #16c65b; color: white; }
+.save-button { background: #2563eb; color: white; }
+
+.preset-buttons {
+    display: flex;
+    gap: 8px;
+}
+
+.preset-buttons button {
+    background: #dbeafe;
+    color: #1d4ed8;
+    padding: 10px;
+}
+
+.status {
+    display: flex;
+    justify-content: space-between;
+    padding: 10px 0;
+    border-bottom: 1px solid #e2e8f0;
+}
+
+.status-value {
+    font-weight: bold;
+    color: #2563eb;
+}
+
+.alarm-card { margin-bottom: 14px; }
+
+.alarm-toggle {
+    display: block;
+    margin-top: 12px;
+}
+
+.footer {
+    text-align: center;
+    color: #94a3b8;
+    font-size: 12px;
+    margin-top: 25px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="dashboard">
+
+    <div class="header">
+        <h1>🐾 PET FEEDER</h1>
+        <p>ESP32 Smart Automatic Feeding System</p>
+    </div>
+
+    <div class="connection" id="connectionStatus">
+        ● FEEDER DISCONNECTED
+    </div>
+
+    <div class="time-card">
+        <div>Current Time</div>
+        <div class="time" id="currentTime">00:00:00</div>
+        <div id="currentDate">Loading...</div>
+    </div>
+
+    <!-- FEEDING AMOUNT -->
+    <div class="section">
+        <h2>⚖️ Feeding Amount</h2>
+
+        <div class="card">
+            <label for="feedingGrams">
+                Desired Food Amount (10g - 200g)
+            </label>
+
+            <input
+                type="number"
+                id="feedingGrams"
+                min="10"
+                max="200"
+                step="1"
+                value="50"
+            >
+
+            <div style="margin-top:12px">
+                <span class="grams" id="gramsPreview">50 g</span>
+            </div>
+
+            <div class="preset-buttons">
+                <button onclick="setGrams(25)">25g</button>
+                <button onclick="setGrams(50)">50g</button>
+                <button onclick="setGrams(100)">100g</button>
+            </div>
+
+            <button class="save-button" onclick="saveGrams()">
+                💾 SAVE FEEDING AMOUNT
+            </button>
+        </div>
+    </div>
+
+    <!-- MANUAL FEED -->
+    <div class="section">
+        <h2>🥩 Manual Feeding</h2>
+
+        <div class="card">
+            <p>Selected feeding amount:</p>
+            <div class="grams" id="selectedGrams">50 g</div>
+
+            <button
+                class="feed-button"
+                id="feedButton"
+                onclick="feedNow()"
+                disabled
+            >
+                🥩 FEED NOW
+            </button>
+        </div>
+    </div>
+
+    <!-- SCHEDULE -->
+    <div class="section">
+        <h2>⏰ Feeding Schedule</h2>
+
+        <div class="card alarm-card">
+            <h3>Alarm 1</h3>
+            <input type="time" id="alarm1Time" value="07:00">
+
+            <label class="alarm-toggle">
+                <input type="checkbox" id="alarm1Enabled" checked>
+                Enable Alarm 1
+            </label>
+        </div>
+
+        <div class="card alarm-card">
+            <h3>Alarm 2</h3>
+            <input type="time" id="alarm2Time" value="18:00">
+
+            <label class="alarm-toggle">
+                <input type="checkbox" id="alarm2Enabled" checked>
+                Enable Alarm 2
+            </label>
+        </div>
+
+        <button class="save-button" onclick="saveSchedule()">
+            💾 SAVE FEEDING SCHEDULE
+        </button>
+    </div>
+
+    <!-- STATUS -->
+    <div class="section">
+        <h2>📊 Feeder Status</h2>
+
+        <div class="card">
+            <div class="status">
+                <span>Feeding Status</span>
+                <span class="status-value" id="feederStatus">Waiting</span>
+            </div>
+
+            <div class="status">
+                <span>Target Amount</span>
+                <span class="status-value" id="targetWeight">50 g</span>
+            </div>
+
+            <div class="status">
+                <span>Measured Food</span>
+                <span class="status-value" id="weightValue">0 g</span>
+            </div>
+
+            <div class="status">
+                <span>MQTT Connection</span>
+                <span class="status-value" id="mqttStatus">Disconnected</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="footer">
+        ESP32-S3 | MQTT | HX711 | Servo Motor
+    </div>
+
+</div>
+
+<script src="../script.js"></script>
+
+</body>
+</html>
