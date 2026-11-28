@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartFeeder Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<div class="container">
+
+    <header>
+        <div class="logo">
+            <div class="logo-icon">🐾</div>
+            <div>
+                <h1>SmartFeeder</h1>
+                <p>IoT Automatic Pet Feeding System</p>
+            </div>
+        </div>
+
+        <div class="status offline" id="connection">
+            ● CONNECTING
+        </div>
+    </header>
+
+    <main class="grid">
+
+        <!-- ESP32 CONNECTION -->
+        <section class="card full">
+            <h2>📡 ESP32 Controller</h2>
+            <p id="deviceStatus">Connecting to ESP32...</p>
+
+            <div class="clock-container">
+                <span>Philippine Time</span>
+                <div id="deviceClock">--:--:--</div>
+                <p id="timeStatus">Waiting for time synchronization...</p>
+            </div>
+        </section>
+
+        <!-- FEEDER STATUS -->
+        <section class="card">
+            <h2>🍽️ Feeder Status</h2>
+            <div class="value" id="feederStatus">UNKNOWN</div>
+            <p>Current feeder operation</p>
+        </section>
+
+        <!-- SERVO STATUS -->
+        <section class="card">
+            <h2>⚙️ Servo Position</h2>
+            <div class="value" id="servoStatus">0°</div>
+            <p>Current servo angle</p>
+        </section>
+
+        <!-- MANUAL FEEDING -->
+        <section class="card full center">
+            <h2>🐾 Manual Feeding</h2>
+            <p>Set the servo opening angle, then press the button to dispense food.</p>
+
+            <!-- Feeding Angle -->
+            <div style="margin: 22px 0 12px;">
+                <label for="feedAngleInput" style="font-weight: 600; display: block; margin-bottom: 8px; font-size: 15px;">
+                    Feeding Angle
+                </label>
+                <div style="display: flex; justify-content: center; align-items: center; gap: 10px;">
+                    <input 
+                        type="number" 
+                        id="feedAngleInput" 
+                        min="0" 
+                        max="180" 
+                        value="90"
+                        style="width: 110px; padding: 12px; font-size: 20px; text-align: center; border: 2px solid #10b981; border-radius: 10px; font-weight: 600;"
+                    >
+                    <span style="font-size: 20px; font-weight: 600;">°</span>
+                </div>
+                <p style="font-size: 13px; color: #64748b; margin-top: 7px;">
+                    Recommended: 40° – 100°
+                </p>
+            </div>
+
+            <button class="feed-button" id="feedButton" onclick="feedNow()" disabled>
+                ▶ FEED NOW
+            </button>
+
+            <p id="commandMessage" role="status">Waiting for ESP32...</p>
+        </section>
+
+        <!-- DAILY SCHEDULE -->
+        <section class="card full">
+            <h2>🕒 Daily Feeding Schedule</h2>
+            <p>Set up to three feeding times. The ESP32 will automatically dispense food when the selected time is reached.</p>
+
+            <div class="schedule-grid">
+                <div class="schedule-item">
+                    <label for="time1">🌅 Feeding Schedule 1</label>
+                    <input type="time" id="time1">
+                </div>
+                <div class="schedule-item">
+                    <label for="time2">☀️ Feeding Schedule 2</label>
+                    <input type="time" id="time2">
+                </div>
+                <div class="schedule-item">
+                    <label for="time3">🌙 Feeding Schedule 3</label>
+                    <input type="time" id="time3">
+                </div>
+            </div>
+
+            <div class="schedule-info">
+                <p>Schedule Status: <strong id="scheduleStatus">STOPPED</strong></p>
+            </div>
+
+            <div class="button-group">
+                <button class="save" id="saveButton" onclick="saveSchedule()" disabled>💾 SAVE SCHEDULE</button>
+                <button class="close" id="stopScheduleButton" onclick="stopSchedule()" disabled>⏹ STOP SCHEDULE</button>
+            </div>
+
+            <p id="scheduleMessage" role="status"></p>
+        </section>
+
+        <!-- ACTIVITY LOG -->
+        <section class="card full">
+            <h2>📋 Device Activity</h2>
+            <div id="activity">
+                <p>Dashboard initialized.</p>
+            </div>
+        </section>
+
+    </main>
+
+    <footer>
+        SmartFeeder Remote Control | ESP32 IoT Project
+    </footer>
+
+</div>
+
+<script src="script.js"></script>
+
+</body>
+</html>
