@@ -1,29 +1,71 @@
+
 {
   "version": 1,
-  "author": "ESP32-S3 Feeder",
+  "author": "Feedurpet",
   "editor": "wokwi",
   "parts": [
-    { "type": "board-esp32-s3-devkitc-1", "id": "esp", "top": 0, "left": 0, "attrs": {} },
     {
-      "type": "wokwi-hx711",
-      "id": "cell1",
-      "top": 21.8,
-      "left": 223.4,
-      "attrs": { "type": "5kg" }
+      "type": "wokwi-esp32-devkit-v1",
+      "id": "esp",
+      "top": 100,
+      "left": 50,
+      "attrs": {}
     },
-    { "type": "wokwi-servo", "id": "servo1", "top": 180.4, "left": 220.8, "attrs": {} }
+    {
+      "type": "wokwi-servo",
+      "id": "servo",
+      "top": 120,
+      "left": 400,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led",
+      "top": 300,
+      "left": 300,
+      "attrs": {
+        "color": "red"
+      }
+    },
+    {
+      "type": "wokwi-breadboard",
+      "id": "bb1",
+      "top": 400,
+      "left": 100,
+      "attrs": {}
+    }
   ],
   "connections": [
-    [ "esp:TX", "$serialMonitor:RX", "", [] ],
-    [ "esp:RX", "$serialMonitor:TX", "", [] ],
-    [ "cell1:VCC", "esp:3V3", "red", [ "h-20", "v-10" ] ],
-    [ "cell1:GND", "esp:GND.1", "black", [ "h-30", "v-10" ] ],
-    [ "cell1:DT", "esp:4", "green", [ "h-40", "v25" ] ],
-    [ "cell1:SCK", "esp:5", "green", [ "h-50", "v25" ] ],
-    [ "servo1:V+", "esp:5V", "red", [ "h-20", "v-10" ] ],
-    [ "servo1:GND", "esp:GND.2", "black", [ "h-30", "v-10" ] ],
-    [ "servo1:PWM", "esp:13", "orange", [ "h-40", "v-20" ] ],
-    [ "cell1:VCC", "esp:5V", "red", [ "h0" ] ]
+    [
+      "esp:D18",
+      "servo:PWM",
+      "green",
+      []
+    ],
+    [
+      "esp:VIN",
+      "servo:V+",
+      "red",
+      []
+    ],
+    [
+      "esp:GND.1",
+      "servo:GND",
+      "black",
+      []
+    ],
+    [
+      "esp:D2",
+      "led:A",
+      "green",
+      []
+    ],
+    [
+      "esp:GND.2",
+      "led:C",
+      "black",
+      []
+    ]
   ],
   "dependencies": {}
 }

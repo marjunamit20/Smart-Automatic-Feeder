@@ -1,599 +1,467 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
-#include <PubSubClient.h>
+#include <WebServer.h>
 #include <ESP32Servo.h>
-#include "HX711.h"
-#include <math.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <time.h>
+#include <stdlib.h>
 
-// ========================================
-// WIFI SETTINGS
-// ========================================
+const char* WIFI_SSID = "YOUR_WIFI_NAME";
+const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
 
-const char* WIFI_SSID = "Wokwi-GUEST";
-const char* WIFI_PASSWORD = "";
+constexpr int SERVO_PIN = 18;
+constexpr int LED_PIN = 2;
 
-// ========================================
-// MQTT SETTINGS
-// ========================================
+constexpr int CLOSED_ANGLE = 0;
+constexpr int OPEN_ANGLE = 90;
 
-const char* MQTT_SERVER = "broker.hivemq.com";
-const int MQTT_PORT = 1883;
+constexpr unsigned long FEED_DURATION = 5000;
 
-const char* CONTROL_TOPIC =
-    "automaticfeeder/demo123/control";
+const long GMT_OFFSET_SEC = 8 * 3600;
+const int DAYLIGHT_OFFSET_SEC = 0;
 
-const char* STATUS_TOPIC =
-    "automaticfeeder/demo123/status";
-
-// ========================================
-// ESP32-S3 PIN SETTINGS
-// ========================================
-
-#define SERVO_PIN 13
-#define HX711_DT 4
-#define HX711_SCK 5
-
-// ========================================
-// HX711 CALIBRATION
-// ========================================
-
-// Wokwi 5kg HX711 starting calibration.
-// Recalibrate for physical hardware.
-
-const float CALIBRATION_FACTOR = 0.42f;
-
-// ========================================
-// FEEDING SETTINGS
-// ========================================
-
-const float MIN_FEED_GRAMS = 10.0f;
-const float MAX_FEED_GRAMS = 200.0f;
-
-const int CLOSED_POSITION = 0;
-const int OPEN_POSITION = 90;
-
-const float FEED_TOLERANCE = 1.0f;
-
-const unsigned long FEED_TIMEOUT = 15000;
-const unsigned long WEIGHT_INTERVAL = 500;
-const unsigned long SENSOR_TIMEOUT = 1500;
-const unsigned long HX711_RETRY_INTERVAL = 3000;
-
-const int MAX_SENSOR_FAILURES = 3;
-
-// ========================================
-// OBJECTS
-// ========================================
-
-WiFiClient espClient;
-PubSubClient mqtt(espClient);
-
+WebServer server(80);
 Servo feederServo;
-HX711 scale;
+Preferences preferences;
 
-// ========================================
-// VARIABLES
-// ========================================
-
+bool filesystemReady = false;
 bool feeding = false;
-bool hx711Ready = false;
+bool scheduleEnabled = false;
+bool wifiWasConnected = false;
 
-float targetGrams = 50.0f;
-float currentGrams = 0.0f;
+int servoAngle = CLOSED_ANGLE;
+int feedTimes[3] = {-1, -1, -1};
 
-unsigned long feedStartTime = 0;
-unsigned long lastWeightUpdate = 0;
-unsigned long lastHX711Retry = 0;
+unsigned long feedingStartTime = 0;
+int lastFedDay[3] = {0, 0, 0};
 
-int sensorFailures = 0;
+void addCorsHeaders() {
+  String origin = server.header("Origin");
 
-// ========================================
-// MQTT STATUS
-// ========================================
+  if (
+    origin == "http://localhost:5500" ||
+    origin == "http://127.0.0.1:5500" ||
+    origin.startsWith("http://localhost:") ||
+    origin.startsWith("http://127.0.0.1:")
+  ) {
+    server.sendHeader("Access-Control-Allow-Origin", origin);
+    server.sendHeader("Vary", "Origin");
+  }
 
-void publishStatus(const char* status) {
+  server.sendHeader(
+    "Access-Control-Allow-Methods",
+    "GET, POST, OPTIONS"
+  );
 
-    Serial.println(status);
+  server.sendHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Accept"
+  );
 
-    if (mqtt.connected()) {
-        mqtt.publish(STATUS_TOPIC, status);
-    }
+  server.sendHeader("Cache-Control", "no-store");
 }
 
-// ========================================
-// WIFI CONNECTION
-// ========================================
-
-void connectWiFi() {
-
-    Serial.println("Connecting to WiFi...");
-
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-    while (WiFi.status() != WL_CONNECTED) {
-
-        delay(500);
-        Serial.print(".");
-    }
-
-    Serial.println();
-    Serial.println("WiFi connected!");
-
-    Serial.print("IP Address: ");
-    Serial.println(WiFi.localIP());
+void sendJson(int code, String body) {
+  addCorsHeaders();
+  server.send(code, "application/json", body);
 }
 
-// ========================================
-// HX711 INITIALIZATION
-// ========================================
-
-bool initializeHX711() {
-
-    Serial.println("Checking HX711...");
-
-    if (!scale.wait_ready_timeout(3000)) {
-
-        Serial.println("HX711 NOT DETECTED!");
-
-        hx711Ready = false;
-
-        return false;
-    }
-
-    scale.set_scale(CALIBRATION_FACTOR);
-
-    Serial.println("HX711 connected!");
-
-    Serial.println("Taring scale...");
-
-    scale.tare(10);
-
-    currentGrams = 0.0f;
-    sensorFailures = 0;
-
-    hx711Ready = true;
-
-    Serial.println("HX711 READY!");
-
-    return true;
+void handleOptions() {
+  addCorsHeaders();
+  server.send(204, "text/plain", "");
 }
 
-// ========================================
-// READ FOOD WEIGHT
-// ========================================
+bool startFeeding() {
+  if (feeding) return false;
 
-bool readFoodWeight() {
+  feeding = true;
+  feedingStartTime = millis();
+  servoAngle = OPEN_ANGLE;
 
-    if (!hx711Ready) {
-        return false;
-    }
+  feederServo.write(OPEN_ANGLE);
+  digitalWrite(LED_PIN, HIGH);
 
-    // Wait for sensor data.
-
-    if (!scale.wait_ready_timeout(SENSOR_TIMEOUT)) {
-
-        Serial.println("HX711 timeout!");
-
-        return false;
-    }
-
-    // Read average measurement.
-
-    float measured = scale.get_units(3);
-
-    if (!isfinite(measured)) {
-
-        Serial.println("Invalid weight reading!");
-
-        return false;
-    }
-
-    if (measured < 0.0f) {
-        measured = 0.0f;
-    }
-
-    currentGrams = measured;
-
-    return true;
+  Serial.println("FEEDING STARTED");
+  return true;
 }
 
-// ========================================
-// SEND WEIGHT TO WEBSITE
-// ========================================
+void finishFeeding() {
+  feederServo.write(CLOSED_ANGLE);
 
-void sendWeight() {
+  servoAngle = CLOSED_ANGLE;
+  digitalWrite(LED_PIN, LOW);
+  feeding = false;
 
-    char message[40];
+  Serial.println("FEEDING COMPLETED");
+}
 
-    snprintf(
-        message,
-        sizeof(message),
-        "WEIGHT_G:%.1f",
-        currentGrams
-    );
+int getTodayKey(struct tm &timeInfo) {
+  return (timeInfo.tm_year + 1900) * 10000
+       + (timeInfo.tm_mon + 1) * 100
+       + timeInfo.tm_mday;
+}
 
-    if (mqtt.connected()) {
+bool getLocalTimeInfo(struct tm &timeInfo) {
+  return getLocalTime(&timeInfo, 50);
+}
 
-        mqtt.publish(
-            STATUS_TOPIC,
-            message
+void saveSchedule() {
+  preferences.putBool("enabled", scheduleEnabled);
+
+  for (int i = 0; i < 3; i++) {
+    String timeKey = "time" + String(i);
+    String dayKey = "day" + String(i);
+
+    preferences.putInt(timeKey.c_str(), feedTimes[i]);
+    preferences.putInt(dayKey.c_str(), lastFedDay[i]);
+  }
+}
+
+void loadSchedule() {
+  scheduleEnabled = preferences.getBool("enabled", false);
+
+  for (int i = 0; i < 3; i++) {
+    String timeKey = "time" + String(i);
+    String dayKey = "day" + String(i);
+
+    feedTimes[i] = preferences.getInt(timeKey.c_str(), -1);
+    lastFedDay[i] = preferences.getInt(dayKey.c_str(), 0);
+  }
+}
+
+void handleStatus() {
+  bool online = WiFi.status() == WL_CONNECTED;
+
+  String json = "{\"online\":";
+  json += online ? "true" : "false";
+
+  json += ",\"ip\":\"";
+  json += online ? WiFi.localIP().toString() : "";
+  json += "\",\"angle\":";
+  json += String(servoAngle);
+
+  json += ",\"feeding\":";
+  json += feeding ? "true" : "false";
+
+  json += ",\"autoMode\":";
+  json += scheduleEnabled ? "true" : "false";
+
+  json += "}";
+
+  sendJson(200, json);
+}
+
+void handleFeed() {
+  if (!startFeeding()) {
+    sendJson(409,
+      "{\"success\":false,\"message\":\"Feeding already in progress.\"}");
+    return;
+  }
+
+  sendJson(200,
+    "{\"success\":true,\"message\":\"Manual feeding started.\"}");
+}
+
+void handleGetSchedule() {
+  String json = "{\"enabled\":";
+  json += scheduleEnabled ? "true" : "false";
+
+  json += ",\"times\":[";
+
+  for (int i = 0; i < 3; i++) {
+    if (i > 0) json += ",";
+    json += String(feedTimes[i]);
+  }
+
+  json += "]}";
+
+  sendJson(200, json);
+}
+
+void handleSaveSchedule() {
+  if (!server.hasArg("t1") ||
+      !server.hasArg("t2") ||
+      !server.hasArg("t3") ||
+      !server.hasArg("enabled")) {
+    sendJson(400,
+      "{\"success\":false,\"message\":\"Missing schedule settings.\"}");
+    return;
+  }
+
+  int newTimes[3];
+
+  for (int i = 0; i < 3; i++) {
+    String key = "t" + String(i + 1);
+    String value = server.arg(key);
+
+    if (value == "") {
+      newTimes[i] = -1;
+      continue;
+    }
+
+    int colon = value.indexOf(':');
+
+    if (colon < 1 || colon != 2 || value.length() != 5) {
+      sendJson(400,
+        "{\"success\":false,\"message\":\"Invalid time format.\"}");
+      return;
+    }
+
+    String hourText = value.substring(0, 2);
+    String minuteText = value.substring(3, 5);
+
+    for (int j = 0; j < 2; j++) {
+      if (!isDigit(hourText[j]) || !isDigit(minuteText[j])) {
+        sendJson(400,
+          "{\"success\":false,\"message\":\"Invalid time digits.\"}");
+        return;
+      }
+    }
+
+    int hour = hourText.toInt();
+    int minute = minuteText.toInt();
+
+    if (hour > 23 || minute > 59) {
+      sendJson(400,
+        "{\"success\":false,\"message\":\"Invalid time value.\"}");
+      return;
+    }
+
+    newTimes[i] = hour * 60 + minute;
+  }
+
+  bool enabled = server.arg("enabled") == "1";
+
+  if (enabled &&
+      newTimes[0] < 0 &&
+      newTimes[1] < 0 &&
+      newTimes[2] < 0) {
+    sendJson(400,
+      "{\"success\":false,\"message\":\"Set at least one feeding time.\"}");
+    return;
+  }
+
+  for (int i = 0; i < 3; i++) {
+    feedTimes[i] = newTimes[i];
+  }
+
+  scheduleEnabled = enabled;
+  saveSchedule();
+
+  sendJson(200,
+    "{\"success\":true,\"message\":\"Schedule saved successfully.\"}");
+
+  Serial.println("Schedule settings saved.");
+}
+
+void handleStopSchedule() {
+  scheduleEnabled = false;
+  saveSchedule();
+
+  sendJson(200,
+    "{\"success\":true,\"message\":\"Daily schedule stopped.\"}");
+
+  Serial.println("DAILY SCHEDULE DISABLED");
+}
+
+void handleServo() {
+  if (feeding) {
+    sendJson(409,
+      "{\"success\":false,\"message\":\"Servo unavailable during feeding.\"}");
+    return;
+  }
+
+  if (!server.hasArg("angle")) {
+    sendJson(400,
+      "{\"success\":false,\"message\":\"Missing angle.\"}");
+    return;
+  }
+
+  String value = server.arg("angle");
+  char* end = nullptr;
+  long angle = strtol(value.c_str(), &end, 10);
+
+  if (value.isEmpty() || end == value.c_str() ||
+      *end != '\0' || angle < 0 || angle > 180) {
+    sendJson(400,
+      "{\"success\":false,\"message\":\"Angle must be 0-180.\"}");
+    return;
+  }
+
+  servoAngle = (int)angle;
+  feederServo.write(servoAngle);
+
+  String json = "{\"success\":true,\"angle\":";
+  json += String(servoAngle);
+  json += ",\"message\":\"Servo position updated.\"}";
+
+  sendJson(200, json);
+}
+
+String contentTypeFor(String path) {
+  if (path.endsWith(".html")) return "text/html";
+  if (path.endsWith(".css")) return "text/css";
+  if (path.endsWith(".js")) return "application/javascript";
+  if (path.endsWith(".json")) return "application/json";
+  if (path.endsWith(".ico")) return "image/x-icon";
+  return "text/plain";
+}
+
+void handleNotFound() {
+  if (server.uri().startsWith("/api/")) {
+    sendJson(404,
+      "{\"success\":false,\"message\":\"API endpoint not found.\"}");
+    return;
+  }
+
+  if (!filesystemReady) {
+    sendJson(503,
+      "{\"success\":false,\"message\":\"LittleFS is unavailable.\"}");
+    return;
+  }
+
+  String path = server.uri();
+
+  if (path == "/") path = "/index.html";
+
+  if (!LittleFS.exists(path)) {
+    addCorsHeaders();
+    server.send(404, "text/plain", "File not found");
+    return;
+  }
+
+  File file = LittleFS.open(path, "r");
+
+  if (!file || file.isDirectory()) {
+    if (file) file.close();
+
+    addCorsHeaders();
+    server.send(404, "text/plain", "File not found");
+    return;
+  }
+
+  addCorsHeaders();
+  server.streamFile(file, contentTypeFor(path));
+  file.close();
+}
+
+void checkDailySchedule() {
+  if (!scheduleEnabled || feeding) return;
+
+  struct tm timeInfo;
+
+  if (!getLocalTimeInfo(timeInfo)) return;
+
+  int today = getTodayKey(timeInfo);
+  int currentMinute = timeInfo.tm_hour * 60 + timeInfo.tm_min;
+
+  for (int i = 0; i < 3; i++) {
+    if (feedTimes[i] < 0) continue;
+
+    if (currentMinute == feedTimes[i] &&
+        lastFedDay[i] != today) {
+
+      if (startFeeding()) {
+        lastFedDay[i] = today;
+
+        String key = "day" + String(i);
+        preferences.putInt(key.c_str(), today);
+
+        Serial.printf(
+          "DAILY SCHEDULE %d TRIGGERED\n", i + 1
         );
+      }
+
+      break;
     }
+  }
 }
-
-// ========================================
-// START FEEDING
-// ========================================
-
-void startFeeding(float amount) {
-
-    if (feeding) {
-
-        Serial.println("Feeding already in progress!");
-
-        return;
-    }
-
-    if (amount < MIN_FEED_GRAMS ||
-        amount > MAX_FEED_GRAMS) {
-
-        publishStatus("ERROR:Invalid feeding amount");
-
-        return;
-    }
-
-    if (!hx711Ready ||
-        !scale.wait_ready_timeout(SENSOR_TIMEOUT)) {
-
-        publishStatus("ERROR:HX711 not ready");
-
-        return;
-    }
-
-    Serial.println("----------------------------");
-
-    targetGrams = amount;
-
-    Serial.print("Target grams: ");
-    Serial.println(targetGrams);
-
-    // The food tray must be empty here.
-
-    scale.tare(10);
-
-    currentGrams = 0.0f;
-    sensorFailures = 0;
-
-    feedStartTime = millis();
-    lastWeightUpdate = millis();
-
-    feeding = true;
-
-    // Open the feeder.
-
-    feederServo.write(OPEN_POSITION);
-
-    publishStatus("FEEDING");
-
-    sendWeight();
-
-    Serial.println("Feeding started!");
-}
-
-// ========================================
-// STOP FEEDING
-// ========================================
-
-void stopFeeding(const char* reason) {
-
-    // Always close the feeder.
-
-    feederServo.write(CLOSED_POSITION);
-
-    feeding = false;
-
-    Serial.println("----------------------------");
-
-    Serial.println(reason);
-
-    Serial.println("----------------------------");
-
-    publishStatus(reason);
-
-    sendWeight();
-}
-
-// ========================================
-// FEEDING PROCESS
-// ========================================
-
-void processFeeding() {
-
-    if (!feeding) {
-        return;
-    }
-
-    unsigned long now = millis();
-
-    // SAFETY TIMEOUT
-
-    if (now - feedStartTime >= FEED_TIMEOUT) {
-
-        stopFeeding("ERROR:Feeding timeout");
-
-        return;
-    }
-
-    // READ SENSOR PERIODICALLY
-
-    if (now - lastWeightUpdate >= WEIGHT_INTERVAL) {
-
-        lastWeightUpdate = now;
-
-        if (!readFoodWeight()) {
-
-            sensorFailures++;
-
-            Serial.print("Sensor failure: ");
-
-            Serial.println(sensorFailures);
-
-            if (sensorFailures >= MAX_SENSOR_FAILURES) {
-
-                stopFeeding(
-                    "ERROR:HX711 reading failed"
-                );
-            }
-
-            return;
-        }
-
-        // Sensor is working.
-
-        sensorFailures = 0;
-
-        Serial.print("Food weight: ");
-
-        Serial.print(currentGrams, 1);
-
-        Serial.println(" g");
-
-        // Update website.
-
-        sendWeight();
-
-        // CHECK TARGET WEIGHT
-
-        if (currentGrams >=
-            (targetGrams - FEED_TOLERANCE)) {
-
-            Serial.println("Target amount reached!");
-
-            stopFeeding("READY");
-
-            return;
-        }
-    }
-}
-
-// ========================================
-// MQTT CALLBACK
-// ========================================
-
-void mqttCallback(
-    char* topic,
-    byte* payload,
-    unsigned int length
-) {
-
-    String message = "";
-
-    for (unsigned int i = 0; i < length; i++) {
-
-        message += (char)payload[i];
-    }
-
-    Serial.print("Received command: ");
-
-    Serial.println(message);
-
-    if (String(topic) != CONTROL_TOPIC) {
-        return;
-    }
-
-    if (!message.startsWith("FEED:")) {
-        return;
-    }
-
-    if (feeding) {
-
-        Serial.println("Feeding already active!");
-
-        return;
-    }
-
-    String amountText = message.substring(5);
-
-    if (amountText.length() == 0) {
-
-        publishStatus("ERROR:Invalid amount format");
-
-        return;
-    }
-
-    // Validate the requested amount.
-
-    for (unsigned int i = 0;
-         i < amountText.length();
-         i++) {
-
-        if (!isDigit(amountText[i])) {
-
-            publishStatus(
-                "ERROR:Invalid amount format"
-            );
-
-            return;
-        }
-    }
-
-    float amount = amountText.toFloat();
-
-    startFeeding(amount);
-}
-
-// ========================================
-// MQTT CONNECTION
-// ========================================
-
-void reconnectMQTT() {
-
-    while (!mqtt.connected()) {
-
-        Serial.println("Connecting to MQTT...");
-
-        String clientId = "ESP32Feeder-";
-
-        clientId += String(
-            (uint32_t)ESP.getEfuseMac(),
-            HEX
-        );
-
-        if (mqtt.connect(clientId.c_str())) {
-
-            Serial.println("MQTT connected!");
-
-            mqtt.subscribe(CONTROL_TOPIC);
-
-            publishStatus("READY");
-
-        } else {
-
-            Serial.print("MQTT failed, state: ");
-
-            Serial.println(mqtt.state());
-
-            delay(2000);
-        }
-    }
-}
-
-// ========================================
-// SETUP
-// ========================================
 
 void setup() {
+  Serial.begin(115200);
+  delay(500);
 
-    Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
 
-    delay(1000);
+  feederServo.setPeriodHertz(50);
+  feederServo.attach(SERVO_PIN, 500, 2400);
+  feederServo.write(CLOSED_ANGLE);
 
-    Serial.println();
-    Serial.println("============================");
-    Serial.println("SMART AUTOMATIC PET FEEDER");
-    Serial.println("============================");
+  preferences.begin("smartfeeder", false);
+  loadSchedule();
 
-    // SERVO SETUP
+  filesystemReady = LittleFS.begin(false);
 
-    feederServo.setPeriodHertz(50);
+  if (!filesystemReady) {
+    Serial.println("LittleFS mount failed.");
+  }
 
-    feederServo.attach(
-        SERVO_PIN,
-        500,
-        2400
-    );
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
 
-    feederServo.write(CLOSED_POSITION);
+  Serial.println("Connecting to Wi-Fi...");
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
-    // HX711 SETUP
+  configTime(
+    GMT_OFFSET_SEC,
+    DAYLIGHT_OFFSET_SEC,
+    "pool.ntp.org",
+    "time.google.com",
+    "time.nist.gov"
+  );
 
-    scale.begin(
-        HX711_DT,
-        HX711_SCK
-    );
+  server.collectHeaders(
+    (const char*[]){"Origin"}, 1
+  );
 
-    initializeHX711();
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/feed", HTTP_POST, handleFeed);
+  server.on("/api/schedule", HTTP_GET, handleGetSchedule);
+  server.on("/api/schedule", HTTP_POST, handleSaveSchedule);
+  server.on("/api/schedule/stop", HTTP_POST, handleStopSchedule);
+  server.on("/api/servo", HTTP_POST, handleServo);
 
-    // WIFI SETUP
+  server.on("/api/status", HTTP_OPTIONS, handleOptions);
+  server.on("/api/feed", HTTP_OPTIONS, handleOptions);
+  server.on("/api/schedule", HTTP_OPTIONS, handleOptions);
+  server.on("/api/schedule/stop", HTTP_OPTIONS, handleOptions);
+  server.on("/api/servo", HTTP_OPTIONS, handleOptions);
 
-    connectWiFi();
+  server.onNotFound(handleNotFound);
+  server.begin();
 
-    // MQTT SETUP
-
-    mqtt.setServer(
-        MQTT_SERVER,
-        MQTT_PORT
-    );
-
-    mqtt.setCallback(mqttCallback);
-
-    mqtt.setBufferSize(512);
-
-    reconnectMQTT();
-
-    Serial.println("============================");
-    Serial.println("SMART PET FEEDER READY!");
-    Serial.println("============================");
+  Serial.println("SmartFeeder server started.");
 }
 
-// ========================================
-// MAIN LOOP
-// ========================================
-
 void loop() {
+  server.handleClient();
 
-    // WIFI RECONNECTION
+  bool connected = WiFi.status() == WL_CONNECTED;
 
-    if (WiFi.status() != WL_CONNECTED) {
+  if (connected && !wifiWasConnected) {
+    Serial.println("WIFI CONNECTED SUCCESSFULLY!");
+    Serial.print("SSID: ");
+    Serial.println(WiFi.SSID());
+    Serial.print("IP Address: ");
+    Serial.println(WiFi.localIP());
+    Serial.print("Dashboard: http://");
+    Serial.println(WiFi.localIP());
+  }
 
-        connectWiFi();
-    }
+  if (!connected && wifiWasConnected) {
+    Serial.println("Wi-Fi disconnected.");
+  }
 
-    // MQTT RECONNECTION
+  wifiWasConnected = connected;
 
-    if (!mqtt.connected()) {
+  unsigned long now = millis();
 
-        reconnectMQTT();
-    }
+  if (feeding && now - feedingStartTime >= FEED_DURATION) {
+    finishFeeding();
+  }
 
-    // HANDLE MQTT MESSAGES
-
-    mqtt.loop();
-
-    // RETRY HX711 IF NOT READY
-
-    if (!hx711Ready &&
-        !feeding &&
-        millis() - lastHX711Retry >= HX711_RETRY_INTERVAL) {
-
-        lastHX711Retry = millis();
-
-        initializeHX711();
-    }
-
-    // NORMAL WEIGHT MONITORING
-
-    if (!feeding &&
-        hx711Ready &&
-        millis() - lastWeightUpdate >= 2000) {
-
-        lastWeightUpdate = millis();
-
-        if (readFoodWeight()) {
-
-            sendWeight();
-
-            Serial.print("Current weight: ");
-
-            Serial.print(currentGrams, 1);
-
-            Serial.println(" g");
-        }
-    }
-
-    // AUTOMATIC FEEDING
-
-    processFeeding();
+  checkDailySchedule();
 }
